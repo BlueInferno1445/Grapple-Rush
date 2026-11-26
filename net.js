@@ -1,8 +1,8 @@
 // ---------- networking: Supabase Realtime for lobby signalling, WebRTC data channels for gameplay ----------
 // Fill these in from your Supabase project (Project Settings > API). The anon key is safe to ship in a public page.
 const NET_CONFIG = {
-  SUPABASE_URL: 'YOUR_SUPABASE_URL',          // e.g. https://abcdxyz.supabase.co
-  SUPABASE_ANON_KEY: 'YOUR_SUPABASE_ANON_KEY',
+  SUPABASE_URL: 'https://spddyfbeblqiwkjcvjsv.supabase.co',          // e.g. https://abcdxyz.supabase.co
+  SUPABASE_ANON_KEY: 'sb_publishable_vMXVBOE18hMI-iN3LyT-HQ_d37rOkGi',
   ICE: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }],
   MAX_PLAYERS: 8,
 };
