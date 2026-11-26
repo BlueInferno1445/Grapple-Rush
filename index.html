@@ -80,6 +80,11 @@ kbd{font-family:var(--mono);background:#eef2f8;border:1px solid #d6deea;border-b
 .form input{font-family:var(--mono);font-size:18px;padding:11px 14px;border:1.5px solid #d6deea;border-radius:14px;outline:none;width:220px;color:var(--ink);background:#f8fafd}
 .form input:focus{border-color:var(--uv);background:#fff}
 .btn:disabled{cursor:not-allowed}
+.swatches{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}
+.sw{width:40px;height:40px;border-radius:50%;border:3px solid #fff;box-shadow:0 0 0 1.5px #d6deea;cursor:pointer;font:700 20px var(--disp);color:var(--ink);transition:transform .15s}
+.sw:hover:not(:disabled){transform:scale(1.1)}
+.sw.on{box-shadow:0 0 0 3px var(--ink);transform:scale(1.08)}
+.sw:disabled{opacity:.35;cursor:not-allowed}
 @media print{#hud,.btn{display:none}}
 </style>
 </head>

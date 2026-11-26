@@ -13,6 +13,7 @@ function onNetMsg(peer, m) {
       break;
     case 'reject': leaveMp(true); mpFail(m.why); break;
     case 'tolobby': backToLobby(); break;
+    case 'color': if (Net.isHost && claimColor(peer.id, m.c)) broadcastLobby(); break;
 
     // player state and cosmetic effects from other players
     case 'ps':
@@ -94,6 +95,9 @@ function onNetMsg(peer, m) {
     case 'ready':
       if (Net.isHost) { MP.ready[m.on ? 'add' : 'delete'](peer.id); pushShop(); checkReady(); }
       break;
+    case 'wvote': if (Net.isHost && MP.wipeVotes) { MP.wipeVotes.set(peer.id, m.v); checkWipe(); } break;
+    case 'wtally': MP.wipeTally = { retry: m.retry, menu: m.menu }; if (G.state === 'inter' && MP.inter.why === 'wipe') showWipe(); break;
+    case 'tomenu': leaveMp(); break;
   }
 }
 
@@ -160,18 +164,44 @@ function onWave(m) {
 }
 function coopLevelDone(win) { // host
   const why = win ? (G.level >= COOP_LEVELS ? 'victory' : 'clear') : 'wipe';
-  const m = { t: 'inter', why, level: win ? G.level + 1 : G.level, coins: G.coins, up: G.up };
+  // unlike solo, a co-op wipe throws away the run: back to level 1 with nothing
+  const m = win ? { t: 'inter', why, level: G.level + 1, coins: G.coins, up: G.up } : { t: 'inter', why, level: 1, coins: 0, up: {}, reached: G.level };
   netEmit(m); onInter(m);
 }
 function onInter(m) {
   G.state = 'inter'; MP.inter = m; G.coins = m.coins; G.up = m.up; computeStats();
   MP.myVotes.clear(); MP.myReady = false; MP.voteView = {}; MP.readyCount = 0;
+  MP.myWipe = ''; MP.wipeTally = { retry: 0, menu: 0 };
   G.player.grapple = null; G.projs = []; G.hazards = [];
-  if (Net.isHost) { MP.votes = {}; MP.ready.clear(); }
+  if (Net.isHost) { MP.votes = {}; MP.ready.clear(); MP.wipeVotes = new Map(); }
   showInter();
+}
+function showWipe() {
+  const m = MP.inter, n = MP.lobby.length || playerCount(), need = Math.floor(n / 2) + 1, t = MP.wipeTally;
+  const opt = (v, label, sub) => `<button class="up" data-act="mp-wvote" data-v="${v}" style="${MP.myWipe === v ? 'border-color:#5b3cff;box-shadow:0 0 0 3px rgba(91,60,255,.2)' : ''}">
+    <div class="n">${label}</div><div class="d">${sub}</div><div class="c"><span>${t[v]}/${need} votes</span><span>${MP.myWipe === v ? 'YOUR VOTE' : ''}</span></div></button>`;
+  showCard(`<span class="tag">Squad wiped</span>
+    <h1>The climb <em>ends</em> here</h1>
+    <div class="stat"><div><b>${m.reached}</b>level reached</div><div><b>${n}</b>players</div></div>
+    <p>Co-op runs don't keep progress. Vote on what's next: once more than half the lobby (${need} of ${n}) agrees, it happens. A tie once everyone has voted means a retry.</p>
+    <div class="shop">
+      ${opt('retry', 'Retry from level 1', 'Fresh run, shared coins and upgrades reset')}
+      ${opt('menu', 'Return to main menu', 'Closes the lobby for everyone')}
+    </div>
+    <button class="btn alt" data-act="mp-leave">Leave now</button>`);
+}
+function checkWipe() { // host
+  if (G.state !== 'inter' || MP.inter.why !== 'wipe') return;
+  const n = MP.lobby.length, need = Math.floor(n / 2) + 1, tally = { retry: 0, menu: 0 };
+  for (const [pid, v] of MP.wipeVotes) if (MP.lobby.some(p => p.id === pid)) tally[v]++;
+  const m = { t: 'wtally', ...tally };
+  netEmit(m); onNetMsg({ id: Net.id }, m);
+  if (tally.menu >= need) { netEmit({ t: 'tomenu' }); setTimeout(() => leaveMp(), 400); }
+  else if (tally.retry >= need || tally.retry + tally.menu >= n) coopBegin(1, true);
 }
 function showInter() {
   const m = MP.inter, n = MP.lobby.length || playerCount(), need = Math.floor(n / 2) + 1;
+  if (m.why === 'wipe') return showWipe();
   if (m.why === 'victory') {
     return showCard(`<span class="tag">Co-op complete</span><h1>Summit <em>conquered</em></h1>
       <p>All ${COOP_LEVELS} levels cleared, Colossus included. That's the climb.</p>
@@ -183,8 +213,8 @@ function showInter() {
       <div class="n">${u.n}</div><div class="d">${u.d}</div>
       <div class="c"><span>${maxed ? 'MAXED' : '◎ ' + cost}</span><span>${votes}/${need} votes</span></div></button>`;
   }).join('');
-  showCard(`<span class="tag">${m.why === 'clear' ? 'Level ' + (m.level - 1) + ' cleared' : 'Squad wiped'}</span>
-    <h1>${m.why === 'clear' ? 'Next up: <em>level ' + m.level + '</em>' : 'Regroup on <em>level ' + m.level + '</em>'}</h1>
+  showCard(`<span class="tag">Level ${m.level - 1} cleared</span>
+    <h1>Next up: <em>level ${m.level}</em></h1>
     <div class="stat"><div><b>◎ ${G.coins}</b>shared coins</div><div><b>${MP.readyCount}/${n}</b>ready</div></div>
     <p>Vote for upgrades. One is bought from the shared pot as soon as more than half the lobby (${need} of ${n}) votes for it and there are enough coins.</p>
     <div class="shop">${shop}</div>
@@ -210,7 +240,7 @@ function pushShop(bought) { // host
   netEmit(m); onNetMsg({ id: Net.id }, m);
 }
 function checkReady() { // host
-  if (G.state === 'inter' && MP.inter.why !== 'victory' && MP.ready.size >= MP.lobby.length) coopBegin(MP.inter.level);
+  if (G.state === 'inter' && MP.inter.why === 'clear' && MP.ready.size >= MP.lobby.length) coopBegin(MP.inter.level);
 }
 
 // ---------- PvP ----------

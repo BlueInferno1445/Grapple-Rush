@@ -68,7 +68,7 @@ function render() {
   drawHazards();
   for (const e of G.enemies) e.boss ? drawBoss(e) : drawEnemy(e);
   for (const r of G.remotes.values()) if (r.alive && r.x !== undefined) drawPlayer(r, r.color, r.name);
-  if (G.player.alive) drawPlayer(G.player, HERO, G.mode === 'solo' ? '' : 'YOU');
+  if (G.player.alive) drawPlayer(G.player, myColor(), G.mode === 'solo' ? '' : 'YOU');
   for (const pr of G.projs) drawProj(pr);
   for (const f of G.fx) drawFx(f);
   for (const q of G.parts) {
@@ -271,21 +271,37 @@ function drawFx(f) {
   ctx.globalAlpha = 1;
 }
 
+// Edge arrows for things off screen: enemies get small red chevrons, other players get a badge in their colour.
 function drawIndicators(view) {
-  const c = G.cam;
-  const marks = [...G.enemies.map(e => ({ x: e.x, y: e.y, col: e.card.s.col }))];
-  if (G.mode === 'pvp') for (const r of G.remotes.values()) if (r.alive && r.x !== undefined) marks.push({ x: r.x, y: r.y, col: r.color });
-  for (const e of marks) {
-    if (e.x > view.l + 60 && e.x < view.r - 60 && e.y > view.t + 60 && e.y < view.b - 60) continue;
-    const a = Math.atan2(e.y - c.y, e.x - c.x);
-    const m = 44, hx = CW / 2 - m, hy = CH / 2 - m;
+  const c = G.cam, m = 44, hx = CW / 2 - m, hy = CH / 2 - m;
+  const edge = (x, y) => {
+    if (x > view.l + 60 && x < view.r - 60 && y > view.t + 60 && y < view.b - 60) return null;
+    const a = Math.atan2(y - c.y, x - c.x);
     const t = Math.min(hx / Math.abs(Math.cos(a) || 1e-6), hy / Math.abs(Math.sin(a) || 1e-6));
-    const x = CW / 2 + Math.cos(a) * t, y = CH / 2 + Math.sin(a) * t;
-    ctx.fillStyle = PAPER; ctx.beginPath(); ctx.arc(x, y, 13, 0, TAU); ctx.fill();
-    ctx.save(); ctx.translate(x, y); ctx.rotate(a);
-    ctx.fillStyle = e.col;
-    ctx.beginPath(); ctx.moveTo(8, 0); ctx.lineTo(-5, -6); ctx.lineTo(-5, 6); ctx.closePath(); ctx.fill();
+    return { a, x: CW / 2 + Math.cos(a) * t, y: CH / 2 + Math.sin(a) * t };
+  };
+  for (const e of G.enemies) {
+    const s = edge(e.x, e.y); if (!s) continue;
+    ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(s.a);
+    ctx.fillStyle = '#e5245e'; ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 2; ctx.lineJoin = 'round';
+    const k = e.boss ? 1.8 : 1;
+    ctx.beginPath(); ctx.moveTo(9 * k, 0); ctx.lineTo(-6 * k, -8 * k); ctx.lineTo(-2 * k, 0); ctx.lineTo(-6 * k, 8 * k); ctx.closePath();
+    ctx.fill(); ctx.stroke();
     ctx.restore();
+  }
+  for (const r of G.remotes.values()) {
+    if (!r.alive || r.x === undefined) continue;
+    const s = edge(r.x, r.y); if (!s) continue;
+    // badge pulled slightly inward so it never overlaps the enemy chevrons on the edge
+    const x = s.x - Math.cos(s.a) * 14, y = s.y - Math.sin(s.a) * 14;
+    ctx.fillStyle = PAPER; ctx.strokeStyle = r.color; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(x, y, 15, 0, TAU); ctx.fill(); ctx.stroke();
+    ctx.save(); ctx.translate(x, y); ctx.rotate(s.a);
+    ctx.fillStyle = r.color; ctx.strokeStyle = INK; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(-5, -7); ctx.lineTo(-5, 7); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.restore();
+    ctx.font = `700 11px ${FONT}`; ctx.textAlign = 'center'; ctx.fillStyle = INK;
+    ctx.fillText((r.name || '?').slice(0, 10), x - Math.cos(s.a) * 30, y - Math.sin(s.a) * 30 + 4);
   }
 }
 

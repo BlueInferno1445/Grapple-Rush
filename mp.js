@@ -8,10 +8,37 @@ const MP = { mode: '', lobby: [], started: false, votes: {}, voteView: {}, ready
 
 try { const s = JSON.parse(localStorage.getItem(PVP_KEY)); if (s) Object.assign(PVP.save, s); } catch (e) {}
 MP.name = localStorage.getItem('grappleRush.name') || '';
+MP.color = PCOLORS.includes(localStorage.getItem('grappleRush.color')) ? localStorage.getItem('grappleRush.color') : PCOLORS[0];
 const savePvp = () => { try { localStorage.setItem(PVP_KEY, JSON.stringify(PVP.save)); } catch (e) {} };
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const lobbyName = id => (MP.lobby.find(p => p.id === id) || {}).name || 'Someone';
 const lobbyColor = id => (MP.lobby.find(p => p.id === id) || {}).color || '#ccc';
+// in a lobby your colour is whatever the host confirmed; solo uses your saved choice
+function myColor() { return Net.on && MP.lobby.some(p => p.id === Net.id) ? lobbyColor(Net.id) : MP.color; }
+
+// colour swatches; in a lobby, colours other players hold are crossed out
+function colorPickerHTML() {
+  const mine = myColor(), taken = Net.on ? MP.lobby.filter(p => p.id !== Net.id).map(p => p.color) : [];
+  return `<h2>Your colour</h2><div class="swatches">${PCOLORS.map(c => {
+    const used = taken.includes(c);
+    return `<button class="sw${c === mine ? ' on' : ''}" data-act="pick-color" data-c="${c}" ${used ? 'disabled title="Taken"' : ''} style="background:${c}">${used ? '×' : ''}</button>`;
+  }).join('')}</div>`;
+}
+function setColor(c) {
+  if (!PCOLORS.includes(c)) return;
+  MP.color = c;
+  try { localStorage.setItem('grappleRush.color', c); } catch (e) {}
+  if (Net.on && !MP.started) sendHost({ t: 'color', c });
+  if (G.state === 'title') showTitle();
+  else if (G.state === 'lobby') showLobby();
+  else if (G.state === 'mpmenu') showMpMenu(MP.mode);
+}
+// host: give a player the colour they asked for if nobody else has it
+function claimColor(pid, c) {
+  const entry = MP.lobby.find(p => p.id === pid);
+  if (!entry || MP.started || !PCOLORS.includes(c) || MP.lobby.some(p => p.id !== pid && p.color === c)) return false;
+  entry.color = c; return true;
+}
 
 // ---------- menus ----------
 function mpAction(act, b) {
@@ -24,6 +51,7 @@ function mpAction(act, b) {
   if (act === 'mp-tolobby' && Net.isHost) { MP.started = false; netEmit({ t: 'tolobby' }); return backToLobby(); }
   if (act === 'mp-vote') { const k = b.dataset.k, on = !MP.myVotes.has(k); on ? MP.myVotes.add(k) : MP.myVotes.delete(k); sendHost({ t: 'vote', k, on }); return showInter(); }
   if (act === 'mp-ready') { MP.myReady = !MP.myReady; sendHost({ t: 'ready', on: MP.myReady }); return showInter(); }
+  if (act === 'mp-wvote') { MP.myWipe = b.dataset.v; sendHost({ t: 'wvote', v: MP.myWipe }); return showWipe(); }
   if (act === 'mp-force' && Net.isHost) return coopBegin(MP.inter.level);
   if (act === 'mp-pick') { PVP.save.pick = b.dataset.w; savePvp(); return showLobby(); }
   if (act === 'mp-unlock') {
@@ -34,7 +62,7 @@ function mpAction(act, b) {
 }
 
 function showMpMenu(mode) {
-  MP.mode = mode;
+  MP.mode = mode; G.state = 'mpmenu';
   const setup = netConfigured() ? '' : `<div class="legend" style="margin-top:14px"><b>Setup needed.</b> Multiplayer runs on the hosted version of this game. Add your Supabase project URL and anon key at the top of <b>net.js</b>, then publish the folder to GitHub Pages. Solo play works everywhere.</div>`;
   showCard(`<span class="tag">${mode === 'coop' ? 'Co-op · levels 1 to 10' : 'PvP · first to ' + PVP_WIN}</span>
     <h1>${mode === 'coop' ? 'Climb <em>together</em>' : 'Last one <em>standing</em>'}</h1>
@@ -42,6 +70,7 @@ function showMpMenu(mode) {
       ? 'Up to 8 players share coins and vote on upgrades. A boss guards the end of level 5, and the final summit on level 10 is one long boss fight.'
       : 'No upgrades. Pick a starting weapon, grab drops, and be the last player alive to score a point. You earn 1 PvP coin per round and 5 more for winning the match.'}</p>
     ${setup}
+    ${colorPickerHTML()}
     <div class="form">
       <label>Your name<input id="mpName" maxlength="14" value="${esc(MP.name)}" placeholder="Player"></label>
       <button class="btn" data-act="mp-create">Create lobby</button>
@@ -68,7 +97,7 @@ async function joinLobby(code, host) {
   G.mode = MP.mode; G.remotes.clear(); MP.started = false;
   Object.assign(G, { level: 1, coins: 0, up: {} }); computeStats();
   G.state = 'lobby';
-  if (host) { MP.lobby = [{ id: Net.id, name: MP.name, color: PCOLORS[0] }]; showLobby(); }
+  if (host) { MP.lobby = [{ id: Net.id, name: MP.name, color: MP.color }]; showLobby(); }
   else setTimeout(() => { if (Net.on && G.state === 'lobby' && !MP.lobby.length) { leaveMp(true); mpFail('No lobby with code ' + code + ' answered. Check the code and that the host is still in the lobby.'); } }, 9000);
 }
 
@@ -100,6 +129,7 @@ function showLobby() {
     <h1>Code <em>${Net.code}</em></h1>
     <p>Share this code with friends. ${Net.isHost ? 'Start when everyone is in.' : 'Waiting for the host to start.'}</p>
     <div class="stat">${players || '<div><b>…</b>connecting</div>'}</div>
+    ${colorPickerHTML()}
     ${weapons}
     ${Net.isHost ? `<button class="btn" data-act="mp-start" ${canStart ? '' : 'disabled style="opacity:.5"'}>Start ${MP.mode === 'coop' ? 'co-op' : 'match'}</button>` : ''}
     <button class="btn alt" data-act="mp-leave">Leave</button>
@@ -115,7 +145,10 @@ function broadcastLobby() {
 // ---------- connection events ----------
 function onPeerOpen(peer) {
   G.remotes.set(peer.id, { id: peer.id, name: peer.name || 'Player', color: '#ccc', alive: false, trail: [], vx: 0, vy: 0, aim: 0, wkey: 'fists', age: 0, flash: 0 });
-  if (!Net.isHost) return;
+  if (!Net.isHost) {
+    if (peer.id === Net.hostId) sendTo(peer.id, { t: 'color', c: MP.color }); // ask for our saved colour
+    return;
+  }
   if (MP.started) { sendTo(peer.id, { t: 'reject', why: 'That match has already started. Ask the host to return to the lobby.' }); setTimeout(() => dropPeer(peer.id), 800); return; }
   const used = MP.lobby.map(p => p.color);
   MP.lobby.push({ id: peer.id, name: peer.name || 'Player', color: PCOLORS.find(c => !used.includes(c)) || '#ccc' });
@@ -132,5 +165,8 @@ function onPeerLeave(pid) {
   for (const k in MP.votes) MP.votes[k].delete(pid);
   MP.ready.delete(pid);
   broadcastLobby();
-  if (G.state === 'inter' && MP.mode === 'coop') { tryBuyAll(); pushShop(); checkReady(); }
+  if (G.state === 'inter' && MP.mode === 'coop') {
+    if (MP.inter.why === 'wipe') { if (MP.wipeVotes) MP.wipeVotes.delete(pid); checkWipe(); }
+    else { tryBuyAll(); pushShop(); checkReady(); }
+  }
 }

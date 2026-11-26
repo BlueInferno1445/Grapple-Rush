@@ -109,7 +109,7 @@ function hurtPlayer(dmg, ifr, kx, ky, by) {
   if (ifr > 0) { p.iframes = ifr; p.vx += kx * .25; p.vy += ky * .25; G.shake = Math.max(G.shake, 7); G.hurtFlash = .25; }
   if (p.hp <= 0) {
     if (G.mode === 'solo') die();
-    else { p.alive = false; p.hp = 0; spark(p.x, p.y, HERO, 40, 500); mpLocalDeath(); }
+    else { p.alive = false; p.hp = 0; spark(p.x, p.y, myColor(), 40, 500); mpLocalDeath(); }
   }
 }
 
@@ -229,6 +229,7 @@ function showTitle() {
       </div>
     </div>
     <div class="stat"><div><b>${G.level}</b>solo level</div><div><b>${G.coins}</b>solo coins</div></div>
+    ${colorPickerHTML()}
     ${shopHTML()}
     <button class="btn" data-act="play">${G.level > 1 ? 'Continue solo · level ' + G.level : 'Play solo'}</button>
     <button class="btn" data-act="mp-coop" style="background:#16a36a;box-shadow:0 10px 24px rgba(22,163,106,.35)">Co-op</button>
@@ -249,6 +250,7 @@ card.addEventListener('click', ev => {
   if (!b) return;
   const act = b.dataset.act;
   Input.mouse.l = false;
+  if (act === 'pick-color') return setColor(b.dataset.c);
   if (act.startsWith('mp')) return mpAction(act, b);
   if (act === 'play' || act === 'resume') { if (act === 'play') startLevel(); hideCard(); G.state = 'play'; G.menuOpen = false; if (act === 'play') banner('Level ' + G.level, G.plan.length + ' subwaves'); }
   if (act === 'retry' || act === 'next') { startLevel(); hideCard(); G.state = 'play'; banner('Level ' + G.level, G.plan.length + ' subwaves'); }
@@ -285,6 +287,22 @@ function updateHUD(dt) {
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(.033, (now - last) / 1000); last = now;
+  step(dt, true);
+  requestAnimationFrame(frame);
+}
+
+// Browsers stop animation frames in hidden tabs, which would freeze the host's enemies for everyone.
+// A worker timer isn't paused the same way, so it keeps a multiplayer game ticking (without drawing) while hidden.
+try {
+  const ticker = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 33)'], { type: 'text/javascript' })));
+  ticker.onmessage = () => {
+    if (!document.hidden || !Net.on) return;
+    const now = performance.now(), dt = Math.min(.05, (now - last) / 1000); last = now;
+    step(dt, false);
+  };
+} catch (e) { console.warn('Background ticking unavailable', e); }
+
+function step(dt, draw) {
   if (G.state === 'play' && keyHit('Escape', 'KeyP')) {
     if (G.mode === 'solo') {
       G.state = 'paused';
@@ -314,12 +332,13 @@ function frame(now) {
     for (const t of G.texts) { t.y -= 40 * dt; t.life -= dt; }
     G.parts = G.parts.filter(q => q.life > 0); G.fx = G.fx.filter(f => f.t > 0); G.texts = G.texts.filter(t => t.life > 0);
   }
-  updateCamera(dt);
-  render();
-  if (G.hurtFlash > 0) { G.hurtFlash -= dt; ctx.fillStyle = `rgba(229,36,94,${G.hurtFlash * .8})`; ctx.fillRect(0, 0, CW, CH); }
-  updateHUD(dt);
+  if (draw) {
+    updateCamera(dt);
+    render();
+    if (G.hurtFlash > 0) { G.hurtFlash -= dt; ctx.fillStyle = `rgba(229,36,94,${G.hurtFlash * .8})`; ctx.fillRect(0, 0, CW, CH); }
+    updateHUD(dt);
+  }
   Input.pressed = {}; Input.mouse.rPressed = false;
-  requestAnimationFrame(frame);
 }
 
 load();
