@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grapple Rush</title>
+<style>
+:root{
+  --ink:#1b2233; --ink2:#5a6680; --sky:#dcebf5; --glass:rgba(255,255,255,.72); --line:rgba(27,34,51,.12);
+  --uv:#5b3cff; --hero:#ffcc00; --fire:#ff6a2b; --rose:#e5245e;
+  --disp:"Century Gothic",Futura,"Avenir Next","Trebuchet MS",sans-serif;
+  --mono:Consolas,"SF Mono",Menlo,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:100%;height:100%;overflow:hidden;background:var(--sky);font-family:var(--disp);color:var(--ink);user-select:none}
+canvas{display:block;width:100vw;height:100vh;cursor:none}
+#hud{position:fixed;inset:0;pointer-events:none}
+.pill{position:absolute;background:var(--glass);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.9);border-radius:18px;box-shadow:0 10px 30px rgba(27,34,51,.12)}
+.lbl{font-size:10px;letter-spacing:.28em;text-transform:uppercase;color:var(--ink2);font-weight:700}
+.num{font-family:var(--mono);font-weight:700}
+
+#vitals{left:18px;top:16px;padding:12px 16px;width:300px}
+.hp{position:relative;height:10px;border-radius:5px;background:rgba(27,34,51,.1);margin:6px 0 8px;overflow:hidden}
+.hpfill{position:absolute;inset:0 auto 0 0;background:linear-gradient(90deg,var(--rose),var(--fire));border-radius:5px;width:100%;transition:width .08s}
+.vrow{display:flex;justify-content:space-between;align-items:baseline}
+#hptext{font-size:15px}
+#coins{font-size:15px}
+#coins b{color:#c48a00}
+
+#wavebox{right:18px;top:16px;padding:12px 18px;text-align:right;min-width:210px}
+#lvl{font-size:26px;font-weight:700;letter-spacing:.04em;line-height:1.1}
+.pips{display:flex;gap:6px;justify-content:flex-end;margin:7px 0}
+.pips i{width:9px;height:9px;border-radius:50%;background:rgba(27,34,51,.15)}
+.pips i.done{background:var(--ink)} .pips i.cur{background:var(--uv);box-shadow:0 0 0 3px rgba(91,60,255,.2)}
+#subw,#left{font-size:12px;letter-spacing:.06em;color:var(--ink2)}
+#left{color:var(--ink);font-weight:700;margin-top:2px}
+
+#weap{left:18px;bottom:16px;padding:10px 18px;display:flex;gap:14px;align-items:center}
+#wname{font-size:19px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+#wammo{font-size:15px;color:var(--ink2)}
+
+#speed{right:18px;bottom:16px;padding:8px 18px 12px;text-align:right}
+#spd{font-family:var(--mono);font-size:40px;font-weight:700;letter-spacing:-.03em;line-height:1}
+#speed .bar{width:200px;height:6px;border-radius:3px;background:rgba(27,34,51,.1);margin-top:6px;overflow:hidden}
+#spdbar{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--hero),var(--fire),var(--rose));border-radius:3px}
+
+#banner{position:absolute;left:50%;top:20%;transform:translate(-50%,-50%);text-align:center;opacity:0;transition:opacity .35s, transform .35s;white-space:nowrap}
+#banner .big{display:block;font-size:58px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#fff;text-shadow:0 4px 0 var(--ink),0 12px 30px rgba(27,34,51,.3)}
+#banner small{display:inline-block;margin-top:10px;font-size:13px;letter-spacing:.3em;text-transform:uppercase;background:var(--ink);color:#fff;padding:6px 14px;border-radius:999px}
+
+.ov{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:linear-gradient(180deg,rgba(159,205,240,.55),rgba(251,233,215,.6));backdrop-filter:blur(6px);padding:20px 20px 64px}
+.ov.hidden{display:none}
+.card{background:#fff;border-radius:26px;box-shadow:0 30px 80px rgba(27,34,51,.25);padding:34px 38px;max-width:960px;width:100%;max-height:100%;overflow:auto;cursor:default}
+.card h1{font-size:60px;line-height:.95;letter-spacing:-.01em;font-weight:700}
+.card h1 em{font-style:normal;background:linear-gradient(90deg,var(--uv),var(--rose));-webkit-background-clip:text;background-clip:text;color:transparent}
+.card h2{font-size:13px;letter-spacing:.3em;text-transform:uppercase;color:var(--ink2);margin:22px 0 4px}
+.card p{font-size:15px;line-height:1.6;margin:12px 0;color:#38425a;max-width:70ch}
+.tag{display:inline-block;font-size:11px;letter-spacing:.26em;text-transform:uppercase;font-weight:700;color:var(--uv);background:rgba(91,60,255,.1);padding:6px 12px;border-radius:999px;margin-bottom:14px}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px;margin-top:18px}
+.keys{display:grid;grid-template-columns:auto 1fr;gap:8px 12px;font-size:14px;align-items:center;color:#38425a}
+kbd{font-family:var(--mono);background:#eef2f8;border:1px solid #d6deea;border-bottom-width:3px;border-radius:7px;padding:2px 8px;font-size:12px;font-weight:700;white-space:nowrap;color:var(--ink)}
+.legend{font-size:14px;line-height:1.65;color:#38425a;background:#f5f8fc;border-radius:16px;padding:14px 18px}
+.legend b{color:var(--ink)}
+.btn{pointer-events:auto;font-family:var(--disp);font-size:17px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;padding:14px 28px;border:none;border-radius:999px;background:var(--uv);color:#fff;cursor:pointer;box-shadow:0 10px 24px rgba(91,60,255,.35);margin-top:22px;margin-right:10px;transition:transform .15s, box-shadow .15s}
+.btn:hover{transform:translateY(-2px);box-shadow:0 14px 30px rgba(91,60,255,.45)}
+.btn.alt{background:#eef2f8;color:var(--ink);box-shadow:none}
+.shop{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin-top:10px}
+.up{border:1.5px solid #e1e7f0;border-radius:18px;padding:13px 15px;background:#fff;cursor:pointer;text-align:left;font-family:var(--disp);color:var(--ink);transition:border-color .15s, transform .15s}
+.up:hover:not(:disabled){border-color:var(--uv);transform:translateY(-2px)}
+.up:disabled{opacity:.42;cursor:not-allowed}
+.up .n{font-size:15px;font-weight:700;letter-spacing:.05em;text-transform:uppercase}
+.up .d{font-size:12.5px;margin:4px 0 10px;color:var(--ink2);line-height:1.4}
+.up .c{font-size:14px;font-weight:700;display:flex;justify-content:space-between;align-items:center;font-family:var(--mono)}
+.up .lv{display:flex;gap:3px} .up .lv i{width:7px;height:7px;border-radius:50%;background:#e1e7f0} .up .lv i.on{background:var(--uv)}
+.stat{display:flex;gap:14px;margin:16px 0 4px;flex-wrap:wrap}
+.stat div{background:#f5f8fc;border-radius:16px;padding:12px 18px;font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:var(--ink2);font-weight:700}
+.stat b{font-family:var(--mono);font-size:28px;display:block;color:var(--ink);letter-spacing:0}
+.form{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:flex-end;margin-top:8px}
+.form label{display:flex;flex-direction:column;gap:6px;font-size:11px;letter-spacing:.22em;text-transform:uppercase;color:var(--ink2);font-weight:700;margin-top:18px}
+.form input{font-family:var(--mono);font-size:18px;padding:11px 14px;border:1.5px solid #d6deea;border-radius:14px;outline:none;width:220px;color:var(--ink);background:#f8fafd}
+.form input:focus{border-color:var(--uv);background:#fff}
+.btn:disabled{cursor:not-allowed}
+@media print{#hud,.btn{display:none}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">
+  <div class="pill" id="vitals">
+    <div class="vrow"><span class="lbl">Health</span><span class="num" id="hptext">100 / 100</span></div>
+    <div class="hp"><div class="hpfill" id="hpfill"></div></div>
+    <div class="vrow"><span class="lbl">Coins</span><span class="num" id="coins"><b>◎</b> <span id="coinv">0</span></span></div>
+  </div>
+  <div class="pill" id="wavebox"><div class="lbl">Summit</div><div id="lvl">LEVEL 1</div><div class="pips" id="pips"></div><div id="subw"></div><div id="left"></div></div>
+  <div class="pill" id="weap"><span class="lbl">Arm</span><span id="wname">Fists</span><span class="num" id="wammo">∞</span></div>
+  <div class="pill" id="speed"><div class="lbl">Velocity · px/s</div><span id="spd">0</span><div class="bar"><i id="spdbar"></i></div></div>
+  <div id="banner"></div>
+</div>
+<div id="overlay" class="ov"><div class="card" id="card"></div></div>
+<script src="util.js"></script>
+<script src="net.js"></script>
+<script src="weapons.js"></script>
+<script src="enemies.js"></script>
+<script src="boss.js"></script>
+<script src="player.js"></script>
+<script src="render.js"></script>
+<script src="mp.js"></script>
+<script src="mp_sync.js"></script>
+<script src="game.js"></script>
+</body>
+</html>

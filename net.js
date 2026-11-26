@@ -1,0 +1,147 @@
+// ---------- networking: Supabase Realtime for lobby signalling, WebRTC data channels for gameplay ----------
+// Fill these in from your Supabase project (Project Settings > API). The anon key is safe to ship in a public page.
+const NET_CONFIG = {
+  SUPABASE_URL: 'YOUR_SUPABASE_URL',          // e.g. https://abcdxyz.supabase.co
+  SUPABASE_ANON_KEY: 'YOUR_SUPABASE_ANON_KEY',
+  ICE: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }],
+  MAX_PLAYERS: 8,
+};
+
+const Net = {
+  on: false, id: '', name: '', isHost: false, hostId: '', code: '', mode: '',
+  peers: new Map(), channel: null, client: null, handler: null, onPeerOpen: null, onPeerLeave: null,
+  dmgBatch: {}, hitBatch: {}, epBatch: [],
+};
+
+function netConfigured() { return !NET_CONFIG.SUPABASE_URL.startsWith('YOUR') && !NET_CONFIG.SUPABASE_ANON_KEY.startsWith('YOUR'); }
+
+function loadSupabase() {
+  if (window.supabase) return Promise.resolve();
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
+    s.onload = res; s.onerror = () => rej(new Error('Could not load the Supabase library. Multiplayer needs the hosted (GitHub Pages) version.'));
+    document.head.appendChild(s);
+  });
+}
+
+function sendSig(m) { Net.channel && Net.channel.send({ type: 'broadcast', event: 'sig', payload: m }); }
+
+// Join (or create) a lobby channel. Existing members open a WebRTC connection to each newcomer.
+async function netJoin(code, name, asHost, mode) {
+  if (!netConfigured()) throw new Error('Multiplayer is not set up yet: add your Supabase URL and anon key at the top of net.js.');
+  await loadSupabase();
+  Net.client = Net.client || window.supabase.createClient(NET_CONFIG.SUPABASE_URL, NET_CONFIG.SUPABASE_ANON_KEY);
+  Object.assign(Net, { on: true, id: Math.random().toString(36).slice(2, 10), name, isHost: asHost, hostId: asHost ? '' : '', code, mode });
+  if (asHost) Net.hostId = Net.id;
+  const ch = Net.client.channel('grapple-rush-' + code, { config: { broadcast: { self: false } } });
+  ch.on('broadcast', { event: 'sig' }, ({ payload }) => onSignal(payload));
+  await new Promise((res, rej) => {
+    const to = setTimeout(() => rej(new Error('Timed out reaching the lobby server.')), 10000);
+    ch.subscribe(st => {
+      if (st === 'SUBSCRIBED') { clearTimeout(to); res(); }
+      else if (st === 'CHANNEL_ERROR' || st === 'TIMED_OUT') { clearTimeout(to); rej(new Error('Could not reach the lobby server.')); }
+    });
+  });
+  Net.channel = ch;
+  sendSig({ type: 'hello', from: Net.id, name, host: asHost });
+}
+
+function netLeave() {
+  for (const p of Net.peers.values()) { try { p.pc.close(); } catch (e) {} }
+  Net.peers.clear();
+  if (Net.channel) { try { Net.client.removeChannel(Net.channel); } catch (e) {} }
+  Object.assign(Net, { on: false, channel: null, isHost: false, hostId: '', dmgBatch: {}, hitBatch: {}, epBatch: [] });
+}
+
+function makePeer(pid, name) {
+  const pc = new RTCPeerConnection({ iceServers: NET_CONFIG.ICE });
+  const peer = { id: pid, name, pc, u: null, r: null, open: false, pendingIce: [], last: performance.now() };
+  pc.onicecandidate = e => { if (e.candidate) sendSig({ type: 'ice', to: pid, from: Net.id, cand: e.candidate }); };
+  pc.ondatachannel = e => attachChannel(peer, e.channel);
+  pc.onconnectionstatechange = () => {
+    if ((pc.connectionState === 'failed' || pc.connectionState === 'closed') && Net.peers.get(pid) === peer) dropPeer(pid);
+  };
+  Net.peers.set(pid, peer);
+  return peer;
+}
+
+function attachChannel(peer, dc) {
+  dc.onopen = () => {
+    if (dc.label === 'u') peer.u = dc; else peer.r = dc;
+    if (peer.u && peer.r && !peer.open) { peer.open = true; Net.onPeerOpen && Net.onPeerOpen(peer); }
+  };
+  dc.onmessage = e => { peer.last = performance.now(); let m; try { m = JSON.parse(e.data); } catch (err) { return; } Net.handler && Net.handler(peer, m); };
+  dc.onclose = () => { if (Net.peers.get(peer.id) === peer) dropPeer(peer.id); };
+}
+
+async function offerTo(pid, name) {
+  const peer = makePeer(pid, name);
+  attachChannel(peer, peer.pc.createDataChannel('u', { ordered: false, maxRetransmits: 0 }));
+  attachChannel(peer, peer.pc.createDataChannel('r'));
+  await peer.pc.setLocalDescription(await peer.pc.createOffer());
+  sendSig({ type: 'offer', to: pid, from: Net.id, name: Net.name, host: Net.isHost, sdp: peer.pc.localDescription });
+}
+
+async function onSignal(m) {
+  if (!Net.on || (m.to && m.to !== Net.id) || m.from === Net.id) return;
+  try {
+    if (m.type === 'hello') {
+      if (Net.peers.size + 1 >= NET_CONFIG.MAX_PLAYERS) { if (Net.isHost) sendSig({ type: 'full', to: m.from, from: Net.id }); return; }
+      await offerTo(m.from, m.name);
+    } else if (m.type === 'offer') {
+      // two peers offering to each other at once: the lower id wins, the other drops its own offer
+      const existing = Net.peers.get(m.from);
+      if (existing && existing.pc.signalingState === 'have-local-offer') {
+        if (Net.id < m.from) return;
+        Net.peers.delete(m.from); try { existing.pc.close(); } catch (e) {}
+      }
+      const peer = Net.peers.get(m.from) || makePeer(m.from, m.name);
+      if (m.host) Net.hostId = m.from;
+      await peer.pc.setRemoteDescription(m.sdp);
+      for (const c of peer.pendingIce) await peer.pc.addIceCandidate(c);
+      peer.pendingIce = [];
+      await peer.pc.setLocalDescription(await peer.pc.createAnswer());
+      sendSig({ type: 'answer', to: m.from, from: Net.id, sdp: peer.pc.localDescription });
+    } else if (m.type === 'answer') {
+      const peer = Net.peers.get(m.from); if (!peer) return;
+      await peer.pc.setRemoteDescription(m.sdp);
+      for (const c of peer.pendingIce) await peer.pc.addIceCandidate(c);
+      peer.pendingIce = [];
+    } else if (m.type === 'ice') {
+      const peer = Net.peers.get(m.from); if (!peer) return;
+      if (peer.pc.remoteDescription) await peer.pc.addIceCandidate(m.cand); else peer.pendingIce.push(m.cand);
+    } else if (m.type === 'full') {
+      Net.onFull && Net.onFull();
+    }
+  } catch (err) { console.warn('signal error', err); }
+}
+
+function dropPeer(pid) {
+  const p = Net.peers.get(pid); if (!p) return;
+  Net.peers.delete(pid);
+  try { p.pc.close(); } catch (e) {}
+  Net.onPeerLeave && Net.onPeerLeave(pid);
+}
+
+// ---------- sending ----------
+function sendTo(pid, m, reliable = true) {
+  const p = Net.peers.get(pid); if (!p || !p.open) return;
+  const dc = reliable ? p.r : p.u;
+  if (dc && dc.readyState === 'open') dc.send(JSON.stringify(m));
+}
+function sendAll(m, reliable = true) {
+  if (!Net.on) return;
+  const s = JSON.stringify(m);
+  for (const p of Net.peers.values()) {
+    const dc = reliable ? p.r : p.u;
+    if (p.open && dc && dc.readyState === 'open') dc.send(s);
+  }
+}
+// to the host; if we are the host, handle it locally
+function sendHost(m) {
+  if (Net.isHost) Net.handler && Net.handler({ id: Net.id, self: true }, m);
+  else sendTo(Net.hostId, m);
+}
+// generic game event: no-op in solo
+function netEmit(m, reliable = true) { if (Net.on) sendAll(m, reliable); }
