@@ -4,8 +4,24 @@ const NET_CONFIG = {
   SUPABASE_URL: 'https://spddyfbeblqiwkjcvjsv.supabase.co',          // e.g. https://abcdxyz.supabase.co
   SUPABASE_ANON_KEY: 'sb_publishable_vMXVBOE18hMI-iN3LyT-HQ_d37rOkGi',
   ICE: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }],
+  // Optional relay for networks that block direct connections. Sign up free at metered.ca (Open Relay, 20 GB/month),
+  // then paste the credentials URL from your dashboard, e.g. https://yourapp.metered.live/api/v1/turn/credentials?apiKey=KEY
+  TURN_CREDENTIALS_URL: '',
   MAX_PLAYERS: 8,
 };
+
+// fetch relay servers once per join; if it fails we carry on with direct connections only
+async function loadIce() {
+  Net.ice = NET_CONFIG.ICE; Net.relay = false;
+  if (!NET_CONFIG.TURN_CREDENTIALS_URL) return;
+  try {
+    const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 5000);
+    const res = await fetch(NET_CONFIG.TURN_CREDENTIALS_URL, { signal: ctl.signal });
+    clearTimeout(to);
+    const servers = await res.json();
+    if (Array.isArray(servers) && servers.length) { Net.ice = NET_CONFIG.ICE.concat(servers); Net.relay = true; }
+  } catch (e) { console.warn('Relay servers unavailable', e); }
+}
 
 const Net = {
   on: false, id: '', name: '', isHost: false, hostId: '', code: '', mode: '',
@@ -39,7 +55,7 @@ function holdAwake() {
 async function netJoin(code, name, asHost, mode) {
   if (!netConfigured()) throw new Error('Multiplayer is not set up yet: add your Supabase URL and anon key at the top of net.js.');
   netStatus('load', 'Loading multiplayer…');
-  await loadSupabase();
+  await Promise.all([loadSupabase(), loadIce()]);
   // worker: Supabase's keep-alive pings run in a web worker, so a background tab doesn't get dropped from the lobby server
   Net.client = Net.client || window.supabase.createClient(NET_CONFIG.SUPABASE_URL, NET_CONFIG.SUPABASE_ANON_KEY, { realtime: { worker: true } });
   Object.assign(Net, { on: true, id: Math.random().toString(36).slice(2, 10), name, isHost: asHost, hostId: '', code, mode });
@@ -58,10 +74,10 @@ async function netJoin(code, name, asHost, mode) {
   Net.channel = ch;
   if (asHost) return netStatus('ready', 'Lobby open');
   netStatus('hello', 'Lobby server reached. Asking the host…');
-  // keep asking until the host connects, in case it missed the first request
+  // keep asking until the host answers, in case it missed the first request (stops as soon as an offer arrives)
   const hello = () => sendSig({ type: 'hello', from: Net.id, name, host: false });
   hello();
-  Net.helloTimer = setInterval(() => { if (!Net.on || Net.peers.has(Net.hostId) && Net.peers.get(Net.hostId).open) return clearInterval(Net.helloTimer); hello(); }, 2500);
+  Net.helloTimer = setInterval(() => { if (!Net.on || Net.stage !== 'hello') return clearInterval(Net.helloTimer); hello(); }, 2500);
 }
 
 function netLeave() {
@@ -74,19 +90,31 @@ function netLeave() {
 }
 
 function makePeer(pid, name) {
-  const pc = new RTCPeerConnection({ iceServers: NET_CONFIG.ICE });
-  const peer = { id: pid, name, pc, u: null, r: null, open: false, pendingIce: [], last: performance.now(), made: performance.now() };
-  pc.onicecandidate = e => { if (e.candidate) sendSig({ type: 'ice', to: pid, from: Net.id, cand: e.candidate }); };
+  const pc = new RTCPeerConnection({ iceServers: Net.ice || NET_CONFIG.ICE });
+  const peer = { id: pid, name, pc, u: null, r: null, open: false, pendingIce: [], last: performance.now(), made: performance.now(), cands: new Set() };
+  // remember which kinds of route we found (host = local network, srflx = via STUN, relay = via TURN) for error messages
+  pc.onicecandidate = e => { if (e.candidate) { peer.cands.add(e.candidate.type || 'other'); sendSig({ type: 'ice', to: pid, from: Net.id, cand: e.candidate }); } };
   pc.ondatachannel = e => attachChannel(peer, e.channel);
   pc.onconnectionstatechange = () => {
     if (!Net.isHost && pid === Net.hostId && !peer.open) {
       if (pc.connectionState === 'connecting') netStatus('ice', 'Host found. Opening a direct connection…');
-      if (pc.connectionState === 'failed') netStatus('failed', 'Found the host, but the direct connection was blocked by one of your networks.');
+      if (pc.connectionState === 'failed') netStatus('failed', iceFailText(peer));
     }
     if ((pc.connectionState === 'failed' || pc.connectionState === 'closed') && Net.peers.get(pid) === peer) dropPeer(pid);
   };
   Net.peers.set(pid, peer);
   return peer;
+}
+
+function iceFailText(peer) {
+  const c = peer ? [...peer.cands] : [];
+  const routes = c.length ? c.join(', ') : 'none';
+  let hint;
+  if (!c.length) hint = 'Your browser found no network routes at all, which usually means WebRTC is blocked (a VPN, an extension, a privacy setting or antivirus).';
+  else if (!c.includes('srflx') && !c.includes('relay')) hint = 'The public route finder (STUN) could not be reached, so this network is probably blocking it (common on school and work Wi-Fi).';
+  else if (!Net.relay) hint = 'This network pair needs a relay server, which isn\'t set up yet.';
+  else hint = 'Even the relay failed, so the relay credentials may have expired or run out.';
+  return 'Found the host, but couldn\'t open a connection. ' + hint + ' (Routes found: ' + routes + '.)';
 }
 
 function attachChannel(peer, dc) {
@@ -112,7 +140,8 @@ async function onSignal(m) {
     if (m.type === 'hello') {
       // repeated requests: ignore while a connection to them is open or still being set up
       const existing = Net.peers.get(m.from);
-      if (existing && (existing.open || performance.now() - existing.made < 6000)) return;
+      const st = existing && existing.pc.connectionState;
+      if (existing && (existing.open || (st !== 'failed' && st !== 'closed' && performance.now() - existing.made < 20000))) return;
       if (existing) { Net.peers.delete(m.from); try { existing.pc.close(); } catch (e) {} }
       if (Net.peers.size + 1 >= NET_CONFIG.MAX_PLAYERS) { if (Net.isHost) sendSig({ type: 'full', to: m.from, from: Net.id }); return; }
       await offerTo(m.from, m.name);
@@ -121,6 +150,9 @@ async function onSignal(m) {
       const existing = Net.peers.get(m.from);
       if (existing && existing.pc.signalingState === 'have-local-offer') {
         if (Net.id < m.from) return;
+        Net.peers.delete(m.from); try { existing.pc.close(); } catch (e) {}
+      } else if (existing && existing.pc.remoteDescription) {
+        // a fresh offer from a new connection attempt: discard the stale one instead of renegotiating it
         Net.peers.delete(m.from); try { existing.pc.close(); } catch (e) {}
       }
       const peer = Net.peers.get(m.from) || makePeer(m.from, m.name);

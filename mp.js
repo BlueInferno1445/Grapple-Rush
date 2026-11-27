@@ -92,7 +92,7 @@ async function joinLobby(code, host) {
   Net.handler = onNetMsg; Net.onPeerOpen = onPeerOpen; Net.onPeerLeave = onPeerLeave;
   Net.onStatus = (stage, text) => {
     const el = $('mpStatus'); if (el) el.textContent = text;
-    if (stage === 'failed' && !host) { leaveMp(true); mpFail(text + ' Try a different network (for example, not school or work Wi-Fi), or ask me to add a relay server.'); }
+    if (stage === 'failed' && !host) { leaveMp(true); mpFail(text); }
   };
   MP.lobby = [];
   Net.onFull = () => { leaveMp(true); mpFail('That lobby is full (8 players).'); };
@@ -107,7 +107,7 @@ async function joinLobby(code, host) {
     const why = {
       hello: 'The lobby server is working, but no host with code ' + code + ' answered. Check the code, and make sure the host\'s game tab is open and in front (not minimised or behind another tab).',
       offer: 'The host answered, but the connection never finished.',
-      ice: 'The host answered, but a direct connection couldn\'t be made between your networks.',
+      ice: iceFailText(Net.peers.get(Net.hostId)),
     }[Net.stage] || 'No lobby with code ' + code + ' answered.';
     leaveMp(true); mpFail(why);
   }, 15000);
