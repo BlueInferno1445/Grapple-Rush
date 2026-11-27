@@ -26,40 +26,63 @@ function loadSupabase() {
 }
 
 function sendSig(m) { Net.channel && Net.channel.send({ type: 'broadcast', event: 'sig', payload: m }); }
+function netStatus(stage, text) { Net.stage = stage; Net.onStatus && Net.onStatus(stage, text); }
+
+// Hidden tabs get throttled and, if idle long enough, frozen, so a host waiting in a background tab stops
+// answering join requests. Holding a Web Lock keeps the browser from freezing the page while we're online.
+function holdAwake() {
+  if (!navigator.locks || Net.releaseLock) return;
+  navigator.locks.request('grapple-rush-awake-' + Net.id, () => new Promise(res => { Net.releaseLock = res; })).catch(() => {});
+}
 
 // Join (or create) a lobby channel. Existing members open a WebRTC connection to each newcomer.
 async function netJoin(code, name, asHost, mode) {
   if (!netConfigured()) throw new Error('Multiplayer is not set up yet: add your Supabase URL and anon key at the top of net.js.');
+  netStatus('load', 'Loading multiplayer…');
   await loadSupabase();
-  Net.client = Net.client || window.supabase.createClient(NET_CONFIG.SUPABASE_URL, NET_CONFIG.SUPABASE_ANON_KEY);
-  Object.assign(Net, { on: true, id: Math.random().toString(36).slice(2, 10), name, isHost: asHost, hostId: asHost ? '' : '', code, mode });
+  // worker: Supabase's keep-alive pings run in a web worker, so a background tab doesn't get dropped from the lobby server
+  Net.client = Net.client || window.supabase.createClient(NET_CONFIG.SUPABASE_URL, NET_CONFIG.SUPABASE_ANON_KEY, { realtime: { worker: true } });
+  Object.assign(Net, { on: true, id: Math.random().toString(36).slice(2, 10), name, isHost: asHost, hostId: '', code, mode });
   if (asHost) Net.hostId = Net.id;
+  holdAwake();
+  netStatus('server', 'Reaching the lobby server…');
   const ch = Net.client.channel('grapple-rush-' + code, { config: { broadcast: { self: false } } });
   ch.on('broadcast', { event: 'sig' }, ({ payload }) => onSignal(payload));
   await new Promise((res, rej) => {
-    const to = setTimeout(() => rej(new Error('Timed out reaching the lobby server.')), 10000);
-    ch.subscribe(st => {
+    const to = setTimeout(() => rej(new Error('Timed out reaching the lobby server. Check your internet connection, then try again.')), 10000);
+    ch.subscribe((st, err) => {
       if (st === 'SUBSCRIBED') { clearTimeout(to); res(); }
-      else if (st === 'CHANNEL_ERROR' || st === 'TIMED_OUT') { clearTimeout(to); rej(new Error('Could not reach the lobby server.')); }
+      else if (st === 'CHANNEL_ERROR' || st === 'TIMED_OUT') { clearTimeout(to); rej(new Error('Could not reach the lobby server' + (err && err.message ? ': ' + err.message : '.'))); }
     });
   });
   Net.channel = ch;
-  sendSig({ type: 'hello', from: Net.id, name, host: asHost });
+  if (asHost) return netStatus('ready', 'Lobby open');
+  netStatus('hello', 'Lobby server reached. Asking the host…');
+  // keep asking until the host connects, in case it missed the first request
+  const hello = () => sendSig({ type: 'hello', from: Net.id, name, host: false });
+  hello();
+  Net.helloTimer = setInterval(() => { if (!Net.on || Net.peers.has(Net.hostId) && Net.peers.get(Net.hostId).open) return clearInterval(Net.helloTimer); hello(); }, 2500);
 }
 
 function netLeave() {
+  clearInterval(Net.helloTimer);
+  if (Net.releaseLock) { Net.releaseLock(); Net.releaseLock = null; }
   for (const p of Net.peers.values()) { try { p.pc.close(); } catch (e) {} }
   Net.peers.clear();
   if (Net.channel) { try { Net.client.removeChannel(Net.channel); } catch (e) {} }
-  Object.assign(Net, { on: false, channel: null, isHost: false, hostId: '', dmgBatch: {}, hitBatch: {}, epBatch: [] });
+  Object.assign(Net, { on: false, channel: null, isHost: false, hostId: '', stage: '', dmgBatch: {}, hitBatch: {}, epBatch: [] });
 }
 
 function makePeer(pid, name) {
   const pc = new RTCPeerConnection({ iceServers: NET_CONFIG.ICE });
-  const peer = { id: pid, name, pc, u: null, r: null, open: false, pendingIce: [], last: performance.now() };
+  const peer = { id: pid, name, pc, u: null, r: null, open: false, pendingIce: [], last: performance.now(), made: performance.now() };
   pc.onicecandidate = e => { if (e.candidate) sendSig({ type: 'ice', to: pid, from: Net.id, cand: e.candidate }); };
   pc.ondatachannel = e => attachChannel(peer, e.channel);
   pc.onconnectionstatechange = () => {
+    if (!Net.isHost && pid === Net.hostId && !peer.open) {
+      if (pc.connectionState === 'connecting') netStatus('ice', 'Host found. Opening a direct connection…');
+      if (pc.connectionState === 'failed') netStatus('failed', 'Found the host, but the direct connection was blocked by one of your networks.');
+    }
     if ((pc.connectionState === 'failed' || pc.connectionState === 'closed') && Net.peers.get(pid) === peer) dropPeer(pid);
   };
   Net.peers.set(pid, peer);
@@ -87,6 +110,10 @@ async function onSignal(m) {
   if (!Net.on || (m.to && m.to !== Net.id) || m.from === Net.id) return;
   try {
     if (m.type === 'hello') {
+      // repeated requests: ignore while a connection to them is open or still being set up
+      const existing = Net.peers.get(m.from);
+      if (existing && (existing.open || performance.now() - existing.made < 6000)) return;
+      if (existing) { Net.peers.delete(m.from); try { existing.pc.close(); } catch (e) {} }
       if (Net.peers.size + 1 >= NET_CONFIG.MAX_PLAYERS) { if (Net.isHost) sendSig({ type: 'full', to: m.from, from: Net.id }); return; }
       await offerTo(m.from, m.name);
     } else if (m.type === 'offer') {
@@ -97,7 +124,7 @@ async function onSignal(m) {
         Net.peers.delete(m.from); try { existing.pc.close(); } catch (e) {}
       }
       const peer = Net.peers.get(m.from) || makePeer(m.from, m.name);
-      if (m.host) Net.hostId = m.from;
+      if (m.host) { Net.hostId = m.from; if (Net.stage === 'hello') netStatus('offer', 'Host answered. Connecting…'); }
       await peer.pc.setRemoteDescription(m.sdp);
       for (const c of peer.pendingIce) await peer.pc.addIceCandidate(c);
       peer.pendingIce = [];
@@ -114,7 +141,7 @@ async function onSignal(m) {
     } else if (m.type === 'full') {
       Net.onFull && Net.onFull();
     }
-  } catch (err) { console.warn('signal error', err); }
+  } catch (err) { console.warn('signal error', err); if (!Net.isHost && Net.stage !== 'ready') netStatus(Net.stage, 'Connection error: ' + err.message); }
 }
 
 function dropPeer(pid) {

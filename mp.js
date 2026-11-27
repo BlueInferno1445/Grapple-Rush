@@ -88,8 +88,12 @@ async function joinLobby(code, host) {
   const input = $('mpName');
   MP.name = ((input && input.value) || MP.name || 'Player').trim().slice(0, 14) || 'Player';
   try { localStorage.setItem('grappleRush.name', MP.name); } catch (e) {}
-  showCard(`<span class="tag">Connecting</span><h1>Lobby <em>${code}</em></h1><p>${host ? 'Opening the lobby…' : 'Looking for the host…'}</p>`);
+  showCard(`<span class="tag">Connecting</span><h1>Lobby <em>${code}</em></h1><p id="mpStatus">${host ? 'Opening the lobby…' : 'Looking for the host…'}</p>`);
   Net.handler = onNetMsg; Net.onPeerOpen = onPeerOpen; Net.onPeerLeave = onPeerLeave;
+  Net.onStatus = (stage, text) => {
+    const el = $('mpStatus'); if (el) el.textContent = text;
+    if (stage === 'failed' && !host) { leaveMp(true); mpFail(text + ' Try a different network (for example, not school or work Wi-Fi), or ask me to add a relay server.'); }
+  };
   MP.lobby = [];
   Net.onFull = () => { leaveMp(true); mpFail('That lobby is full (8 players).'); };
   try { await netJoin(code, MP.name, host, MP.mode); }
@@ -97,8 +101,16 @@ async function joinLobby(code, host) {
   G.mode = MP.mode; G.remotes.clear(); MP.started = false;
   Object.assign(G, { level: 1, coins: 0, up: {} }); computeStats();
   G.state = 'lobby';
-  if (host) { MP.lobby = [{ id: Net.id, name: MP.name, color: MP.color }]; showLobby(); }
-  else setTimeout(() => { if (Net.on && G.state === 'lobby' && !MP.lobby.length) { leaveMp(true); mpFail('No lobby with code ' + code + ' answered. Check the code and that the host is still in the lobby.'); } }, 9000);
+  if (host) { MP.lobby = [{ id: Net.id, name: MP.name, color: MP.color }]; showLobby(); return; }
+  setTimeout(() => {
+    if (!Net.on || G.state !== 'lobby' || MP.lobby.length) return;
+    const why = {
+      hello: 'The lobby server is working, but no host with code ' + code + ' answered. Check the code, and make sure the host\'s game tab is open and in front (not minimised or behind another tab).',
+      offer: 'The host answered, but the connection never finished.',
+      ice: 'The host answered, but a direct connection couldn\'t be made between your networks.',
+    }[Net.stage] || 'No lobby with code ' + code + ' answered.';
+    leaveMp(true); mpFail(why);
+  }, 15000);
 }
 
 function leaveMp(silent) {
@@ -158,7 +170,11 @@ function onPeerOpen(peer) {
 function onPeerLeave(pid) {
   const r = G.remotes.get(pid);
   G.remotes.delete(pid);
-  if (pid === Net.hostId) { leaveMp(true); return mpFail('The host left, so the lobby closed.'); }
+  if (pid === Net.hostId) {
+    // never got into the lobby: let the join flow report why, rather than "host left"
+    if (!MP.lobby.length) return;
+    leaveMp(true); return mpFail('The host left, so the lobby closed.');
+  }
   if (r && G.state === 'play') floatText(G.player.x, G.player.y - 60, (r.name || 'A player') + ' left', INK);
   if (!Net.isHost) return;
   MP.lobby = MP.lobby.filter(p => p.id !== pid);
