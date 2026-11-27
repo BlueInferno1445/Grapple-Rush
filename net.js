@@ -6,7 +6,7 @@ const NET_CONFIG = {
   ICE: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }],
   // Optional relay for networks that block direct connections. Sign up free at metered.ca (Open Relay, 20 GB/month),
   // then paste the credentials URL from your dashboard, e.g. https://yourapp.metered.live/api/v1/turn/credentials?apiKey=KEY
-  TURN_CREDENTIALS_URL: '',
+  TURN_CREDENTIALS_URL: 'https://YOUR_APP.metered.live/api/v1/turn/credentials?apiKey=9231269c529b665c52e49f0436c5a63b249c',
   MAX_PLAYERS: 8,
 };
 
